@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Today's chores</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23155e63'/><path d='M8 17l6 6 11-14' fill='none' stroke='white' stroke-width='4'/></svg>">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#e6f0ef, #0f2224);
+    --card: light-dark(#ffffff, #193437);
+    --ink: light-dark(#12292b, #e8f3f1);
+    --soft: light-dark(#4d6668, #a3bcbc);
+    --line: light-dark(#7d9a9b, #64898a);
+    --accent: light-dark(#155e63, #7fd4c8);
+    --on-accent: light-dark(#ffffff, #0f2224);
+    --done: light-dark(#ffe08a, #5a4a14);
+    --bad: light-dark(#a32414, #ffb0a3);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font: 1.125rem/1.4 "Trebuchet MS", "Avenir Next", system-ui, sans-serif;
+  }
+  main { max-width: 34rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+  h1 { margin: 0; font-size: 2.25rem; line-height: 1.1; }
+  p { margin: 0; }
+  #progress { margin: .5rem 0 1.5rem; color: var(--soft); }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; }
+  label {
+    display: flex; align-items: center; gap: 1rem; padding: 1.1rem 1rem;
+    background: var(--card); border-radius: 14px; cursor: pointer;
+  }
+  label:has(:checked) { background: var(--done); }
+  label:has(:focus-visible), button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  input {
+    appearance: none; flex: none; display: grid; place-content: center;
+    width: 2rem; height: 2rem; margin: 0; outline: none;
+    border: 3px solid var(--line); border-radius: 9px; cursor: pointer;
+  }
+  input:checked { background: var(--accent); border-color: var(--accent); }
+  input:checked::after {
+    content: ""; width: .5rem; height: 1rem; margin-top: -.2rem; transform: rotate(45deg);
+    border: solid var(--on-accent); border-width: 0 4px 4px 0;
+  }
+  .note { display: block; font-size: .95rem; color: var(--soft); }
+  label:has(:checked) .note { color: inherit; }
+  #later { margin-top: 1rem; color: var(--soft); font-size: 1rem; }
+  button {
+    width: 100%; margin-top: 1.5rem; padding: 1rem; border: 0; border-radius: 14px;
+    background: var(--accent); color: var(--on-accent); font: inherit; font-size: 1.25rem; font-weight: bold; cursor: pointer;
+  }
+  button:disabled { background: transparent; color: var(--soft); box-shadow: inset 0 0 0 2px var(--line); cursor: default; }
+  #status { margin-top: 1rem; text-align: center; min-height: 1.5em; }
+  #status.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="day"></h1>
+  <p id="progress"></p>
+  <ul id="list"></ul>
+  <p id="later"></p>
+  <button id="send" type="button"></button>
+  <p id="status" role="status"></p>
+</main>
+
+<script>
+// ---- Edit the chores here. Keep each id the same once it is in use. ----
+// everyDays: leave it out for a daily chore, or give the number of days between turns.
+const CHORES = [
+  { id: "dishes",  name: "Clean my dish",            note: "Every time I eat" },
+  { id: "cleanup", name: "Clean up after myself",    note: "Everywhere in the house" },
+  { id: "tables",  name: "Keep the tables clear",    note: "Nothing left on them" },
+  { id: "windows", name: "Clean the back door windows", note: "Every other week", everyDays: 14 },
+];
+// ------------------------------------------------------------------------
+
+// Reports are emailed through web3forms.com. The access key comes from the link
+// (…/#k=access-key), so it never appears in the public code.
+const accessKey = () => new URLSearchParams(location.hash.slice(1)).get("k") || "";
+
+const $ = id => document.getElementById(id);
+const KEY = "chores-v1";
+const pad = n => String(n).padStart(2, "0");
+const dayKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseDay = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const longDay = d => d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+
+let state, busy = false, error = "";
+
+function load() {
+  try { state = JSON.parse(localStorage.getItem(KEY)); } catch { state = null; }
+  state = state || { last: {} };
+  const today = dayKey(new Date());
+  // A new day clears the checks; "last" remembers when the less frequent chores were done.
+  if (state.day !== today) state = { day: today, done: [], sent: null, sentAt: "", last: state.last };
+}
+const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+
+function nextDue(c) {
+  if (!c.everyDays || !state.last[c.id]) return null;
+  const d = parseDay(state.last[c.id]);
+  d.setDate(d.getDate() + c.everyDays);
+  return d;
+}
+const isDue = c => state.done.includes(c.id) || !nextDue(c) || dayKey(nextDue(c)) <= state.day;
+const signature = () => [...state.done].sort().join();
+
+function render() {
+  const due = CHORES.filter(isDue);
+  const count = due.filter(c => state.done.includes(c.id)).length;
+  $("day").textContent = longDay(parseDay(state.day));
+  $("progress").textContent = count === due.length ? "Everything is done!" : `${count} of ${due.length} chores done`;
+
+  // Build the rows only when the list changes, so keyboard focus stays put.
+  const ids = due.map(c => c.id).join();
+  if ($("list").dataset.ids !== ids) {
+    $("list").dataset.ids = ids;
+    $("list").replaceChildren(...due.map(c => {
+      const li = document.createElement("li"), label = document.createElement("label");
+      const box = document.createElement("input"), text = document.createElement("span");
+      const note = document.createElement("span");
+      box.type = "checkbox"; box.dataset.id = c.id;
+      box.onchange = () => toggle(c, box.checked);
+      note.className = "note"; note.textContent = c.note;
+      text.append(c.name, note); label.append(box, text); li.append(label);
+      return li;
+    }));
+  }
+  for (const box of $("list").querySelectorAll("input")) {
+    box.checked = state.done.includes(box.dataset.id);
+    box.disabled = busy;
+  }
+
+  $("later").textContent = CHORES.filter(c => !isDue(c))
+    .map(c => `${c.name}: next on ${longDay(nextDue(c))}.`).join(" ");
+
+  const upToDate = state.sent === signature();
+  $("send").disabled = busy || !accessKey() || upToDate || (!count && state.sent === null);
+  $("send").textContent = busy ? "Sending…" : upToDate ? "Sent" : state.sent !== null ? "Send an update" : "Send my chores";
+  $("status").className = error || !accessKey() ? "bad" : "";
+  $("status").textContent = !accessKey() ? "This link is missing its last part. Ask for the full link."
+    : error || (upToDate ? `Sent at ${state.sentAt}.` : "");
+}
+
+function toggle(c, on) {
+  const before = state.day;
+  load();
+  if (state.day !== before) return render(); // it turned midnight: start the new day
+  error = "";
+  state.done = state.done.filter(id => id !== c.id);
+  if (on) state.done.push(c.id);
+  if (c.everyDays) {
+    state.prev = state.prev || {};
+    if (on) { state.prev[c.id] = state.last[c.id] || null; state.last[c.id] = state.day; }
+    else if (state.prev[c.id]) state.last[c.id] = state.prev[c.id];
+    else delete state.last[c.id];
+  }
+  save(); render();
+}
+
+async function send() {
+  const before = state.day;
+  load();
+  if (state.day !== before) return render();
+  const due = CHORES.filter(isDue);
+  const missing = due.filter(c => !state.done.includes(c.id));
+  const sig = signature();
+  busy = true; error = ""; render();
+  try {
+    const res = await fetch("https://api.web3forms.com/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        access_key: accessKey(),
+        subject: missing.length ? `Chores: ${due.length - missing.length} of ${due.length} done` : "All chores done!",
+        message: longDay(parseDay(state.day)) + "\n" +
+          due.map(c => (state.done.includes(c.id) ? "✅ " : "⬜ ") + c.name).join("\n"),
+      }),
+    });
+    const reply = await res.json();
+    if (!res.ok || !reply.success) throw new Error(reply.message || res.status);
+    state.sent = sig;
+    state.sentAt = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    save();
+  } catch (e) {
+    console.error("Send failed:", e);
+    error = "That didn't send. Try again, and tell your parent if it keeps happening.";
+  }
+  busy = false; render();
+}
+
+const refresh = () => { if (!busy) { load(); render(); } };
+$("send").onclick = send;
+addEventListener("hashchange", refresh);
+addEventListener("storage", refresh);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(refresh, 60000);
+refresh();
+</script>
+</body>
+</html>
