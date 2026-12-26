@@ -27,8 +27,9 @@
   }
   main { max-width: 34rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
   h1 { margin: 0; font-size: 2.25rem; line-height: 1.1; }
+  h2 { margin: 2rem 0 .75rem; font-size: 1.35rem; }
   p { margin: 0; }
-  #progress { margin: .5rem 0 1.5rem; color: var(--soft); }
+  #progress { margin-top: .5rem; color: var(--soft); }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; }
   label {
     display: flex; align-items: center; gap: 1rem; padding: 1.1rem 1rem;
@@ -48,6 +49,10 @@
   }
   .note { display: block; font-size: .95rem; color: var(--soft); }
   label:has(:checked) .note { color: inherit; }
+  .text { flex: 1; }
+  .pay { font-size: 1.35rem; font-weight: bold; }
+  #bar { height: .75rem; margin: .5rem 0 1rem; border-radius: 99px; background: var(--card); overflow: hidden; }
+  #bar div { height: 100%; border-radius: 99px; background: var(--accent); }
   #later { margin-top: 1rem; color: var(--soft); font-size: 1rem; }
   button {
     width: 100%; margin-top: 1.5rem; padding: 1rem; border: 0; border-radius: 14px;
@@ -62,21 +67,36 @@
 <main>
   <h1 id="day"></h1>
   <p id="progress"></p>
-  <ul id="list"></ul>
+
+  <h2>Every day</h2>
+  <ul id="daily"></ul>
+
+  <h2>This week's paid jobs</h2>
+  <p id="earned"></p>
+  <div id="bar" aria-hidden="true"><div></div></div>
+  <ul id="weekly"></ul>
   <p id="later"></p>
+
   <button id="send" type="button"></button>
   <p id="status" role="status"></p>
 </main>
 
 <script>
 // ---- Edit the chores here. Keep each id the same once it is in use. ----
-// everyDays: leave it out for a daily chore, or give the number of days between turns.
-const CHORES = [
-  { id: "dishes",  name: "Clean my dish",            note: "Every time I eat" },
-  { id: "cleanup", name: "Clean up after myself",    note: "Everywhere in the house" },
-  { id: "tables",  name: "Keep the tables clear",    note: "Nothing left on them" },
-  { id: "windows", name: "Clean the back door windows", note: "Every other week", everyDays: 14 },
+const DAILY = [
+  { id: "bed",    name: "Make my bed",       note: "When I wake up" },
+  { id: "dishes", name: "Do my dishes",      note: "Wash, dry and put away" },
+  { id: "table",  name: "Clear and wipe the table", note: "After dinner" },
+  { id: "pickup", name: "5-minute pickup",   note: "My stuff goes back where it belongs" },
 ];
+// Paid jobs start over every Monday. Jobs with "turn" take alternate weeks.
+const WEEKLY = [
+  { id: "laundry",  name: "Do my laundry",       note: "Wash, dry, fold and put away", pay: 4 },
+  { id: "bathroom", name: "Clean the bathroom",  note: "Sink and toilet", pay: 3 },
+  { id: "windows",  name: "Clean the back door windows", note: "Every other week", pay: 3, turn: 0 },
+  { id: "sheets",   name: "Change my sheets",    note: "Every other week", pay: 3, turn: 1 },
+];
+const FIRST_WEEK = "2026-12-21"; // a Monday, and a turn 0 week
 // ------------------------------------------------------------------------
 
 // Reports are emailed through web3forms.com. The access key comes from the link
@@ -84,83 +104,114 @@ const CHORES = [
 const accessKey = () => new URLSearchParams(location.hash.slice(1)).get("k") || "";
 
 const $ = id => document.getElementById(id);
-const KEY = "chores-v1";
+const KEY = "chores-v2";
 const pad = n => String(n).padStart(2, "0");
 const dayKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parseDay = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return dayKey(d); };
+const mondayOf = s => addDays(s, -((parseDay(s).getDay() + 6) % 7));
 const longDay = d => d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+
+function jobsFor(week) {
+  const weeks = Math.round((parseDay(week) - parseDay(FIRST_WEEK)) / (7 * 864e5));
+  const turn = ((weeks % 2) + 2) % 2;
+  return WEEKLY.filter(c => c.turn === undefined || c.turn === turn);
+}
+const total = jobs => jobs.reduce((sum, c) => sum + c.pay, 0);
+const earned = () => total(jobsFor(state.week).filter(c => state.jobs.includes(c.id)));
+const signature = () => [...state.done, ...state.jobs].sort().join();
+// Something has changed since the last report, or since the day began.
+const hasNews = () => signature() !== (state.sent ?? state.base);
 
 let state, busy = false, error = "";
 
 function load() {
   try { state = JSON.parse(localStorage.getItem(KEY)); } catch { state = null; }
-  state = state || { last: {} };
-  const today = dayKey(new Date());
-  // A new day clears the checks; "last" remembers when the less frequent chores were done.
-  if (state.day !== today) state = { day: today, done: [], sent: null, sentAt: "", last: state.last };
+  const day = dayKey(new Date()), week = mondayOf(day);
+  if (state && state.day === day) return;
+  let jobs = state ? state.jobs : [], lastWeek = state ? state.lastWeek : null;
+  if (state && state.week !== week) {
+    lastWeek = state.week === addDays(week, -7) ? earned() : null;
+    jobs = [];
+  }
+  state = { day, week, done: [], jobs, lastWeek, sent: null, sentAt: "" };
+  state.base = signature();
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(state));
 
-function nextDue(c) {
-  if (!c.everyDays || !state.last[c.id]) return null;
-  const d = parseDay(state.last[c.id]);
-  d.setDate(d.getDate() + c.everyDays);
-  return d;
-}
-const isDue = c => state.done.includes(c.id) || !nextDue(c) || dayKey(nextDue(c)) <= state.day;
-const signature = () => [...state.done].sort().join();
-
-function render() {
-  const due = CHORES.filter(isDue);
-  const count = due.filter(c => state.done.includes(c.id)).length;
-  $("day").textContent = longDay(parseDay(state.day));
-  $("progress").textContent = count === due.length ? "Everything is done!" : `${count} of ${due.length} chores done`;
-
+function fill(list, chores, field) {
   // Build the rows only when the list changes, so keyboard focus stays put.
-  const ids = due.map(c => c.id).join();
-  if ($("list").dataset.ids !== ids) {
-    $("list").dataset.ids = ids;
-    $("list").replaceChildren(...due.map(c => {
+  const ids = chores.map(c => c.id).join();
+  if (list.dataset.ids !== ids) {
+    list.dataset.ids = ids;
+    list.replaceChildren(...chores.map(c => {
       const li = document.createElement("li"), label = document.createElement("label");
       const box = document.createElement("input"), text = document.createElement("span");
       const note = document.createElement("span");
       box.type = "checkbox"; box.dataset.id = c.id;
-      box.onchange = () => toggle(c, box.checked);
-      note.className = "note"; note.textContent = c.note;
-      text.append(c.name, note); label.append(box, text); li.append(label);
+      box.onchange = () => toggle(field, c.id, box.checked);
+      text.className = "text"; note.className = "note"; note.textContent = c.note;
+      text.append(c.name, note); label.append(box, text);
+      if (c.pay) {
+        const pay = document.createElement("span");
+        pay.className = "pay"; pay.textContent = `$${c.pay}`;
+        label.append(pay);
+      }
+      li.append(label);
       return li;
     }));
   }
-  for (const box of $("list").querySelectorAll("input")) {
-    box.checked = state.done.includes(box.dataset.id);
+  for (const box of list.querySelectorAll("input")) {
+    box.checked = state[field].includes(box.dataset.id);
     box.disabled = busy;
   }
+}
 
-  $("later").textContent = CHORES.filter(c => !isDue(c))
-    .map(c => `${c.name}: next on ${longDay(nextDue(c))}.`).join(" ");
+function render() {
+  const jobs = jobsFor(state.week), count = state.done.length;
+  $("day").textContent = longDay(parseDay(state.day));
+  $("progress").textContent = count === DAILY.length ? "All of today's chores are done!" : `${count} of ${DAILY.length} daily chores done`;
+  fill($("daily"), DAILY, "done");
 
-  const upToDate = state.sent === signature();
-  $("send").disabled = busy || !accessKey() || upToDate || (!count && state.sent === null);
+  $("earned").textContent = `Earned this week: $${earned()} of $${total(jobs)}` +
+    (state.lastWeek === null ? "" : ` (last week: $${state.lastWeek})`);
+  $("bar").firstElementChild.style.width = `${100 * earned() / total(jobs)}%`;
+  fill($("weekly"), jobs, "jobs");
+  $("later").textContent = "Next week: " + jobsFor(addDays(state.week, 7))
+    .filter(c => !jobs.includes(c)).map(c => c.name.toLowerCase()).join(", ") + ".";
+
+  const upToDate = state.sent !== null && !hasNews();
+  $("send").disabled = busy || !accessKey() || !hasNews();
   $("send").textContent = busy ? "Sending…" : upToDate ? "Sent" : state.sent !== null ? "Send an update" : "Send my chores";
   $("status").className = error || !accessKey() ? "bad" : "";
   $("status").textContent = !accessKey() ? "This link is missing its last part. Ask for the full link."
     : error || (upToDate ? `Sent at ${state.sentAt}.` : "");
 }
 
-function toggle(c, on) {
+function toggle(field, id, on) {
   const before = state.day;
   load();
   if (state.day !== before) return render(); // it turned midnight: start the new day
   error = "";
-  state.done = state.done.filter(id => id !== c.id);
-  if (on) state.done.push(c.id);
-  if (c.everyDays) {
-    state.prev = state.prev || {};
-    if (on) { state.prev[c.id] = state.last[c.id] || null; state.last[c.id] = state.day; }
-    else if (state.prev[c.id]) state.last[c.id] = state.prev[c.id];
-    else delete state.last[c.id];
-  }
+  state[field] = state[field].filter(x => x !== id);
+  if (on) state[field].push(id);
   save(); render();
+}
+
+function report() {
+  const jobs = jobsFor(state.week), money = `$${earned()} of $${total(jobs)}`;
+  const line = (c, on) => (on ? "✅ " : "⬜ ") + c.name + (c.pay ? ` ($${c.pay})` : "");
+  const count = state.done.length;
+  return {
+    subject: (count === DAILY.length ? "All daily chores done!" : `Chores: ${count} of ${DAILY.length} done today.`) + ` Earned ${money} this week`,
+    message: [
+      longDay(parseDay(state.day)), "",
+      "Every day", ...DAILY.map(c => line(c, state.done.includes(c.id))), "",
+      "This week's paid jobs", ...jobs.map(c => line(c, state.jobs.includes(c.id))), "",
+      `Earned this week: ${money}`,
+      ...(state.lastWeek === null ? [] : [`Last week's total: $${state.lastWeek}`]),
+    ].join("\n"),
+  };
 }
 
 function formData(fields) {
@@ -173,8 +224,6 @@ async function send() {
   const before = state.day;
   load();
   if (state.day !== before) return render();
-  const due = CHORES.filter(isDue);
-  const missing = due.filter(c => !state.done.includes(c.id));
   const sig = signature();
   busy = true; error = ""; render();
   try {
@@ -182,12 +231,7 @@ async function send() {
       method: "POST",
       signal: AbortSignal.timeout(15000),
       // Form data, not JSON: it avoids a cross-origin preflight request.
-      body: formData({
-        access_key: accessKey(),
-        subject: missing.length ? `Chores: ${due.length - missing.length} of ${due.length} done` : "All chores done!",
-        message: longDay(parseDay(state.day)) + "\n" +
-          due.map(c => (state.done.includes(c.id) ? "✅ " : "⬜ ") + c.name).join("\n"),
-      }),
+      body: formData({ access_key: accessKey(), ...report() }),
     });
     const reply = await res.json();
     if (!res.ok || !reply.success) throw new Error(reply.message || res.status);
