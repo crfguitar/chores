@@ -163,6 +163,12 @@ function toggle(c, on) {
   save(); render();
 }
 
+function formData(fields) {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(fields)) data.append(name, value);
+  return data;
+}
+
 async function send() {
   const before = state.day;
   load();
@@ -174,9 +180,9 @@ async function send() {
   try {
     const res = await fetch("https://api.web3forms.com/submit", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
       signal: AbortSignal.timeout(15000),
-      body: JSON.stringify({
+      // Form data, not JSON: it avoids a cross-origin preflight request.
+      body: formData({
         access_key: accessKey(),
         subject: missing.length ? `Chores: ${due.length - missing.length} of ${due.length} done` : "All chores done!",
         message: longDay(parseDay(state.day)) + "\n" +
